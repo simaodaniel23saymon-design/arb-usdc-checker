@@ -1,133 +1,152 @@
 import { ethers } from "ethers";
 
-const RPC_URL = "https://arb1.arbitrum.io/rpc";
+const RPC_URL = process.env.ARBITRUM_RPC_URL ?? "https://arb1.arbitrum.io/rpc";
 const USDC_ADDRESS = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+const BLOCK_LOOKBACK = 30_000;
+const QUERY_CHUNK = 1_500;
+const MAX_EVENTS = 50;
+const BLOCK_TIME_SECONDS = 0.26;
 
 const provider = new ethers.JsonRpcProvider(RPC_URL);
 const USDC_ABI = [
   "event Transfer(address indexed from, address indexed to, uint256 value)"
 ];
-const WINDOW_MS = 72 * 60 * 60 * 1000; // 72 hours
-const MAX_LOOKBACK_BLOCKS = 1_200_000; // ~72h on Arbitrum (~0.26s per block)
-const CHUNK_SIZE_BLOCKS = 5_000;
-const MAX_BATCH_RESULTS = 100;
-
 const usdc = new ethers.Contract(USDC_ADDRESS, USDC_ABI, provider);
-const ADVISORY_MESSAGE = "Nenhum pagamento foi detectado at\u00e9 o momento.\nEste contrato pode estar programado para revisar pagamentos pendentes.\nEm situa\u00e7\u00f5es de alto volume, algumas transfer\u00eancias podem ser processadas posteriormente.\nCaso o pagamento tenha sido realizado recentemente, aguarde e consulte novamente.";
+
+const ADVISORY_MESSAGE = "Nenhum pagamento foi detectado ate o momento.\nEste contrato pode estar programado para revisar pagamentos pendentes.\nEm situacoes de alto volume, algumas transferencias podem ser processadas posteriormente.\nCaso o pagamento tenha sido realizado recentemente, aguarde alguns minutos e consulte novamente.";
+
+const PENDING_RESPONSE = {
+  found: false,
+  status: "pending",
+  message: "Nenhum pagamento encontrado ate o momento. O contrato pode estar em ciclo de revisao.",
+  history: [],
+  advisory: ADVISORY_MESSAGE
+};
+
+function respond(res, payload) {
+  return res.status(200).json(payload);
+}
+
+function buildInvalidResponse(message) {
+  return {
+    found: false,
+    status: "invalid-request",
+    message
+  };
+}
+
+function buildWindowHours(toBlock, fromBlock) {
+  const blockSpan = Math.max(toBlock - fromBlock, 0);
+  const hours = Math.max(
+    1,
+    Math.round((blockSpan * BLOCK_TIME_SECONDS) / 3600)
+  );
+  return hours;
+}
 
 export default async function handler(req, res) {
-  const { from, to } = req.query;
+  if (req.method !== "GET") {
+    return respond(res, buildInvalidResponse("Use somente o metodo GET."));
+  }
+
+  const { from, to } = req.query ?? {};
 
   if (!from || !to) {
-    return res.status(400).json({
-      found: false,
-      message: "Enderecos obrigatorios"
-    });
+    return respond(res, buildInvalidResponse("Informe os enderecos pagador e recebedor."));
   }
 
-  const sanitized = {};
+  let sender;
+  let receiver;
 
   try {
-    sanitized.from = ethers.getAddress(from);
-    sanitized.to = ethers.getAddress(to);
+    sender = ethers.getAddress(from);
+    receiver = ethers.getAddress(to);
   } catch {
-    return res.status(400).json({
-      found: false,
-      message: "Informe enderecos validos"
-    });
+    return respond(res, buildInvalidResponse("Informe enderecos validos no formato checksum ou hexadecimal."));
   }
 
   try {
-    const filter = usdc.filters.Transfer(sanitized.from, sanitized.to);
-    const latestBlock = await provider.getBlockNumber();
-    const collected = [];
-    let end = latestBlock;
-    const minBlock = Math.max(latestBlock - MAX_LOOKBACK_BLOCKS, 0);
+    const currentBlock = await provider.getBlockNumber();
+    const fromBlock = Math.max(currentBlock - BLOCK_LOOKBACK, 0);
+    const toBlock = currentBlock;
+    const filter = usdc.filters.Transfer(sender, receiver);
+    const events = [];
 
-    while (end >= minBlock && collected.length < MAX_BATCH_RESULTS) {
-      const start = Math.max(end - CHUNK_SIZE_BLOCKS + 1, minBlock);
-      const batch = await usdc.queryFilter(filter, start, end);
+    let chunkEnd = toBlock;
 
-      if (batch.length) {
-        collected.push(...batch);
+    while (chunkEnd >= fromBlock && events.length < MAX_EVENTS) {
+      const chunkStart = Math.max(chunkEnd - QUERY_CHUNK + 1, fromBlock);
+      const segment = await usdc.queryFilter(filter, chunkStart, chunkEnd);
+
+      if (segment.length) {
+        events.push(...segment);
       }
 
-      if (start === minBlock) {
+      if (chunkStart === fromBlock) {
         break;
       }
 
-      end = start - 1;
+      chunkEnd = chunkStart - 1;
     }
 
-    if (collected.length === 0) {
-      return res.json({
-        found: false,
-        message: "Nao encontramos pagamentos nas ultimas 72 horas entre esses enderecos",
+    if (!events.length) {
+      const windowHours = buildWindowHours(toBlock, fromBlock);
+      return respond(res, {
+        ...PENDING_RESPONSE,
         history: [],
-        windowHours: 72,
-        advisory: ADVISORY_MESSAGE
+        windowHours,
+        fromBlock,
+        toBlock
       });
     }
 
-    const cutoffMs = Date.now() - WINDOW_MS;
     const blockCache = new Map();
+    const ordered = events
+      .sort((a, b) => {
+        if (a.blockNumber !== b.blockNumber) {
+          return b.blockNumber - a.blockNumber;
+        }
+        return b.logIndex - a.logIndex;
+      })
+      .slice(0, MAX_EVENTS);
+
     const history = [];
 
-    const ordered = collected.sort((a, b) => {
-      if (a.blockNumber !== b.blockNumber) {
-        return b.blockNumber - a.blockNumber;
-      }
-
-      return b.logIndex - a.logIndex;
-    });
-
-    for (const e of ordered) {
-      let block = blockCache.get(e.blockNumber);
+    for (const event of ordered) {
+      let block = blockCache.get(event.blockNumber);
 
       if (!block) {
-        block = await provider.getBlock(e.blockNumber);
-        blockCache.set(e.blockNumber, block);
-      }
-
-      const eventTimestampMs = block.timestamp * 1000;
-
-      if (eventTimestampMs < cutoffMs) {
-        continue;
+        block = await provider.getBlock(event.blockNumber);
+        blockCache.set(event.blockNumber, block);
       }
 
       history.push({
-        txHash: e.transactionHash,
-        amount: Number(e.args.value) / 1e6,
-        timestamp: eventTimestampMs
-      });
-
-      if (history.length === 50) {
-        break;
-      }
-    }
-
-    if (history.length === 0) {
-      return res.json({
-        found: false,
-        message: "Nao encontramos pagamentos nas ultimas 72 horas entre esses enderecos",
-        history: [],
-        windowHours: 72,
-        advisory: ADVISORY_MESSAGE
+        txHash: event.transactionHash,
+        amount: ethers.formatUnits(event.args.value, 6),
+        timestamp: block.timestamp * 1000
       });
     }
 
-    return res.json({
+    const windowHours = buildWindowHours(toBlock, fromBlock);
+
+    return respond(res, {
       found: true,
-      message: "Pagamento(s) encontrado(s)",
+      status: "complete",
+      message: "Pagamento localizado na janela monitorada.",
       lastPayment: history[0],
       history,
-      windowHours: 72
+      windowHours,
+      fromBlock,
+      toBlock
     });
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({
-      found: false,
-      message: "Erro ao consultar a blockchain"
+  } catch (error) {
+    console.error("transfers handler failure", error);
+    return respond(res, {
+      ...PENDING_RESPONSE,
+      history: [],
+      detail: "Erro interno ao consultar a blockchain.",
+      status: "pending",
+      code: "provider-error"
     });
   }
 }

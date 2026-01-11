@@ -12,6 +12,90 @@ body {
   background: radial-gradient(circle at top, #fdf2ff, #d2e2ff 40%, #9fb4ff 100%);
 }
 
+.access-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(12, 35, 64, 0.45);
+  backdrop-filter: blur(8px);
+  transition: opacity 0.25s ease, visibility 0.25s ease;
+  z-index: 999;
+}
+
+.access-overlay-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.access-card {
+  width: min(100%, 360px);
+  padding: 32px 28px 28px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(240, 240, 255, 0.92));
+  box-shadow: 0 24px 48px rgba(12, 35, 64, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  text-align: center;
+}
+
+.access-card h1 {
+  margin: 0;
+  font-size: 1.6rem;
+  color: #0c2340;
+}
+
+.access-description,
+.access-status {
+  margin: 0;
+  font-size: 0.95rem;
+  color: rgba(12, 35, 64, 0.78);
+}
+
+.access-error {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #c62828;
+  font-weight: 600;
+}
+
+.access-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.access-label {
+  font-size: 0.85rem;
+  text-align: left;
+  color: rgba(12, 35, 64, 0.7);
+}
+
+.access-input {
+  font-size: 1.2rem;
+  letter-spacing: 6px;
+  text-align: center;
+  text-transform: none;
+}
+
+.access-submit {
+  width: 100%;
+  margin: 0;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  width: 100%;
+}
+
 h2 {
   margin: 0;
   font-size: 1.8rem;
@@ -109,6 +193,25 @@ button:active {
   line-height: 1.6;
 }
 
+.status-badge {
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: rgba(12, 35, 64, 0.85);
+  text-transform: uppercase;
+}
+
+.primary-message {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #0c2340;
+}
+
+.detail-line {
+  font-size: 0.9rem;
+  color: rgba(12, 35, 64, 0.75);
+}
+
 .window-info {
   font-size: 0.9rem;
   color: rgba(12, 35, 64, 0.8);
@@ -167,6 +270,10 @@ button:active {
   button {
     width: 100%;
     margin-top: 12px;
+  }
+
+  .access-card {
+    padding: 28px 22px 24px;
   }
 
   .result {

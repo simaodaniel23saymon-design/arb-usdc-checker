@@ -1,5 +1,5 @@
 {
-  "framework": null,
-  "buildCommand": "",
-  "outputDirectory": "."
+  "framework": "nextjs",
+  "buildCommand": "next build",
+  "outputDirectory": ".next"
 }
